@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sleep demo: what survives once the prompt is gone?</title>
+<style>
+  :root { --ink:#1b2333; --muted:#5b6475; --line:#d9dde5; --bg:#ffffff; --card:#f6f7fa; --accent:#1f4e9c; --accent-ink:#ffffff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:1120px; margin:0 auto; padding:16px 16px 40px; }
+  h1 { font-size:1.35rem; margin:0 0 2px; }
+  .sub { color:var(--muted); margin:0 0 12px; }
+  .predict { background:#fff7e0; border:1px solid #f0d98a; border-radius:8px; padding:10px 12px; margin:0 0 12px; }
+  .controls { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin:0 0 8px; }
+  button { font:inherit; border:1px solid var(--accent); background:var(--accent); color:var(--accent-ink); padding:8px 16px; border-radius:8px; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline:3px solid #8bb4ff; outline-offset:2px; }
+  .rank { display:flex; align-items:center; gap:8px; }
+  .rank input { width:140px; }
+  .steps { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; padding:0; list-style:none; }
+  .steps li { font-size:.85rem; padding:3px 9px; border-radius:999px; border:1px solid var(--line); color:var(--muted); background:#fff; }
+  .steps li.done { background:#e8eefb; color:var(--accent); border-color:#bccdf0; }
+  .steps li.now { border-color:var(--accent); color:var(--ink); font-weight:600; }
+  .status { min-height:3em; margin:0 0 10px; }
+  .legend { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:.88rem; color:var(--muted); margin:0 0 10px; align-items:center; }
+  .chip { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:4px; vertical-align:-1px; border:1px solid rgba(0,0,0,.35); }
+  .ring { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:4px; vertical-align:-1px; border:2px solid #000; background:#fff; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:14px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 10px 12px; }
+  .panel h2 { font-size:1.05rem; margin:0; }
+  .panel .desc { color:var(--muted); font-size:.88rem; margin:2px 0 8px; min-height:2.6em; }
+  canvas { width:100%; aspect-ratio:1/1; display:block; background:#fff; border:1px solid var(--line); border-radius:6px; }
+  .acc { margin:8px 0 4px; }
+  .row { display:grid; grid-template-columns:24px 1fr 44px; align-items:center; gap:8px; font-size:.9rem; margin:3px 0; }
+  .bar { height:14px; background:#e3e6ee; border-radius:4px; overflow:hidden; }
+  .bar > i { display:block; height:100%; width:0; background:#1f4e9c; transition:width .25s; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .mem { color:var(--muted); font-size:.82rem; min-height:2.4em; }
+  details { margin-top:16px; color:var(--muted); font-size:.9rem; }
+  summary { cursor:pointer; color:var(--ink); }
+  details ul { margin:6px 0 0 18px; padding:0; }
+  @media (min-width:900px) { body { font-size:17px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>What survives once the prompt is gone?</h1>
+  <p class="sub">A toy analogy of the paper's <em>consolidation</em> step (not an experiment from the paper). Three learners see the same three tasks, one after another.</p>
+
+  <div class="predict" id="predict"><strong>Predict first:</strong> after Task 3, which panel still answers Task 1 correctly? Then set the expert rank to 1 and run it again. What changes?</div>
+
+  <div class="controls">
+    <button id="next" type="button">Wake: Task 1 arrives &#9654;</button>
+    <button id="reset" type="button" class="secondary">Reset</button>
+    <label class="rank">Expert rank <input id="rank" type="range" min="1" max="8" step="1" value="4" aria-describedby="rankv"> <strong id="rankv">4</strong></label>
+  </div>
+  <ol class="steps" id="steps" aria-label="Progress"></ol>
+  <p class="status" id="status" role="status" aria-live="polite"></p>
+
+  <div class="legend" aria-hidden="false">
+    <span><span class="chip" style="background:#0072B2"></span><span class="chip" style="background:#E69F00"></span> Task 1 classes</span>
+    <span><span class="chip" style="background:#009E73"></span><span class="chip" style="background:#CC79A7"></span> Task 2 classes</span>
+    <span><span class="chip" style="background:#56B4E9"></span><span class="chip" style="background:#D55E00"></span> Task 3 classes</span>
+    <span><span class="ring"></span> example currently in the prompt</span>
+    <span>Shaded background = what the model predicts at that spot.</span>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <details>
+    <summary>What is simplified here? (and how it maps to the paper)</summary>
+    <ul>
+      <li><strong>Prompt</strong> (fast memory): a buffer of the current task's examples that the model can look up. Weights never change. It is replaced when the next task arrives, like a context window.</li>
+      <li><strong>Sleep</strong> (panel C only): a <em>new low-rank expert</em> is added; the backbone and older experts stay frozen. Only the new expert is trained, to make the model behave like it did with the prompt present. It learns from random probe points, not from the task data. Then the prompt is cleared.</li>
+      <li><strong>Expert rank</strong> is the size of the expert's bottleneck (the paper's d<sub>low</sub>). Rank 1 has too little capacity for the new classes.</li>
+      <li>Not included: the paper's router/mixture of experts (the expert here is always on and adds to the output logits), the RL imitation reward, the multi-level fast/slow block schedule, and <em>dreaming</em>. The backbone is a frozen random network, not a pretrained model.</li>
+      <li>"Fine-tune all" trains every weight on only the newest task (no replay), which is the catastrophic-forgetting baseline.</li>
+    </ul>
+  </details>
+</main>
+
+<script>
+/* ------------------------------------------------------------------
+ * SleepEngine: a toy analogy of the paper's "memory consolidation" step.
+ *
+ * Three learners see the same stream of three tasks (2 new classes each,
+ * 2D Gaussian blobs, 6-way classifier):
+ *
+ *   A  "Fine-tune all"   : every weight is trained on the newest task only.
+ *   B  "Prompt only"     : frozen backbone + a buffer of the current task's
+ *                          examples (stands in for the context window / ICL).
+ *                          The buffer is replaced when the next task arrives.
+ *   C  "Sleep"           : same as B, plus a SLEEP step. Before the buffer is
+ *                          flushed, a NEW low-rank expert is added and trained
+ *                          (backbone and older experts frozen) to reproduce
+ *                          the prompt-augmented model ("teacher") on random
+ *                          probe points. No task data is used during sleep.
+ *
+ * Simplifications versus the paper (see README): random frozen backbone,
+ * expert = low-rank residual on the logits, always-on (no router), plain KL
+ * distillation (no RL imitation reward), no dreaming.
+ * ------------------------------------------------------------------ */
+const SleepEngine = (function () {
+  'use strict';
+
+  // ---------- constants ----------
+  const NC = 6;                 // classes
+  const H = 32;                 // hidden width of the backbone
+  const CENTERS = [[-0.65, 0.5], [-0.65, -0.5], [0, 0.5], [0, -0.5], [0.65, 0.5], [0.65, -0.5]];
+  const BLOB_SD = 0.12;
+  const TRAIN_PER_CLASS = 40;
+  const TEST_PER_CLASS = 100;
+  const KNN_K = 5;              // neighbours used by the "prompt" memory
+  const KNN_SIGMA = 0.2;        // how far a prompt example's influence reaches
+  const FT_STEPS = 250, FT_LR = 0.02, FT_CHUNK = 25;
+  const SLEEP_STEPS = 500, SLEEP_LR = 0.03, SLEEP_CHUNK = 50, SLEEP_BATCH = 256, N_PROBES = 1500;
+
+  // ---------- small utilities ----------
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function randn(rng) {
+    let u = 0, v = 0;
+    while (u === 0) u = rng();
+    while (v === 0) v = rng();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+  function softmax(logits) {
+    let m = -Infinity;
+    for (let i = 0; i < logits.length; i++) if (logits[i] > m) m = logits[i];
+    const p = new Float64Array(logits.length);
+    let s = 0;
+    for (let i = 0; i < logits.length; i++) { p[i] = Math.exp(logits[i] - m); s += p[i]; }
+    for (let i = 0; i < logits.length; i++) p[i] /= s;
+    return p;
+  }
+  function argmax(a) {
+    let b = 0;
+    for (let i = 1; i < a.length; i++) if (a[i] > a[b]) b = i;
+    return b;
+  }
+
+  // ---------- data ----------
+  // Task t (0,1,2) owns classes 2t and 2t+1.
+  function makeData(task, perClass, rng) {
+    const X = [], Y = [];
+    for (const c of [2 * task, 2 * task + 1]) {
+      for (let i = 0; i < perClass; i++) {
+        X.push([CENTERS[c][0] + BLOB_SD * randn(rng), CENTERS[c][1] + BLOB_SD * randn(rng)]);
+        Y.push(c);
+      }
+    }
+    return { X, Y };
+  }
+
+  // ---------- backbone (the "slow" network) ----------
+  function newNet(rng) {
+    const net = {
+      W1: new Float64Array(H * 2), b1: new Float64Array(H),
+      W2: new Float64Array(H * H), b2: new Float64Array(H),
+      W3: new Float64Array(NC * H), b3: new Float64Array(NC),
+    };
+    for (let i = 0; i < net.W1.length; i++) net.W1[i] = 2.0 * randn(rng);
+    for (let i = 0; i < H; i++) net.b1[i] = 0.7 * randn(rng);
+    for (let i = 0; i < net.W2.length; i++) net.W2[i] = Math.sqrt(2 / H) * randn(rng);
+    for (let i = 0; i < H; i++) net.b2[i] = 0.1 * randn(rng);
+    for (let i = 0; i < net.W3.length; i++) net.W3[i] = 0.1 * randn(rng);
+    return net;
+  }
+  function cloneNet(n) {
+    const o = {};
+    for (const k of Object.keys(n)) o[k] = Float64Array.from(n[k]);
+    return o;
+  }
+
+  // Low-rank expert: logits += B * relu(A * h2 + a0).   A: r x H, B: NC x r
+  function newExpert(r, rng) {
+    const e = { r, A: new Float64Array(r * H), a0: new Float64Array(r), B: new Float64Array(NC * r) };
+    for (let i = 0; i < e.A.length; i++) e.A[i] = randn(rng) / Math.sqrt(H) * 1.5;
+    return e;
+  }
+  function expertParamCount(r) { return r * H + r + NC * r; }
+
+  function forward(net, experts, x0, x1) {
+    const z1 = new Float64Array(H), h1 = new Float64Array(H);
+    const z2 = new Float64Array(H), h2 = new Float64Array(H);
+    for (let j = 0; j < H; j++) {
+      const z = net.W1[2 * j] * x0 + net.W1[2 * j + 1] * x1 + net.b1[j];
+      z1[j] = z; h1[j] = z > 0 ? z : 0;
+    }
+    for (let j = 0; j < H; j++) {
+      let s = net.b2[j]; const row = j * H;
+      for (let k = 0; k < H; k++) s += net.W2[row + k] * h1[k];
+      z2[j] = s; h2[j] = s > 0 ? s : 0;
+    }
+    const logits = new Float64Array(NC);
+    for (let c = 0; c < NC; c++) {
+      let s = net.b3[c]; const row = c * H;
+      for (let j = 0; j < H; j++) s += net.W3[row + j] * h2[j];
+      logits[c] = s;
+    }
+    for (const e of experts) addExpert(e, h2, logits);
+    return { z1, h1, z2, h2, logits };
+  }
+  function addExpert(e, h2, logits) {
+    const r = e.r;
+    for (let i = 0; i < r; i++) {
+      let s = e.a0[i]; const row = i * H;
+      for (let j = 0; j < H; j++) s += e.A[row + j] * h2[j];
+      if (s > 0) for (let c = 0; c < NC; c++) logits[c] += e.B[c * r + i] * s;
+    }
+  }
+
+  // ---------- Adam ----------
+  function makeAdam(params) {
+    const m = params.map(p => new Float64Array(p.length));
+    const v = params.map(p => new Float64Array(p.length));
+    let t = 0;
+    return function step(grads, lr) {
+      t++;
+      const b1 = 0.9, b2 = 0.999, eps = 1e-8;
+      const c1 = 1 - Math.pow(b1, t), c2 = 1 - Math.pow(b2, t);
+      for (let k = 0; k < params.length; k++) {
+        const p = params[k], g = grads[k], mk = m[k], vk = v[k];
+        for (let i = 0; i < p.length; i++) {
+          mk[i] = b1 * mk[i] + (1 - b1) * g[i];
+          vk[i] = b2 * vk[i] + (1 - b2) * g[i] * g[i];
+          p[i] -= lr * (mk[i] / c1) / (Math.sqrt(vk[i] / c2) + eps);
+        }
+      }
+    };
+  }
+
+  // ---------- "prompt" memory (fast, in-context) ----------
+  // Prediction near prompt examples comes from their labels (kNN vote);
+  // far from them it falls back to the parametric model. No weights change.
+  function promptMix(buffer, x0, x1, pParam) {
+    const n = buffer.length;
+    if (n === 0) return pParam;
+    // k nearest by squared distance
+    const kd = new Array(KNN_K).fill(Infinity), kl = new Array(KNN_K).fill(0);
+    for (let i = 0; i < n; i++) {
+      const b = buffer[i];
+      const dx = b.x[0] - x0, dy = b.x[1] - x1;
+      const d = dx * dx + dy * dy;
+      if (d < kd[KNN_K - 1]) {
+        let j = KNN_K - 1;
+        while (j > 0 && kd[j - 1] > d) { kd[j] = kd[j - 1]; kl[j] = kl[j - 1]; j--; }
+        kd[j] = d; kl[j] = b.y;
+      }
+    }
+    const w = Math.exp(-kd[0] / (2 * KNN_SIGMA * KNN_SIGMA));
+    const pk = new Float64Array(NC).fill(0.05);
+    for (let j = 0; j < KNN_K; j++) pk[kl[j]] += 1;
+    let s = 0; for (let c = 0; c < NC; c++) s += pk[c];
+    const out = new Float64Array(NC);
+    for (let c = 0; c < NC; c++) out[c] = w * (pk[c] / s) + (1 - w) * pParam[c];
+    return out;
+  }
+
+  // ---------- the world: three learners + a task stream ----------
+  function createWorld(opts) {
+    opts = opts || {};
+    const seed = opts.seed == null ? 6 : opts.seed;
+    const rank = opts.rank == null ? 4 : opts.rank;
+
+    const dataRng = mulberry32(seed * 101 + 1);
+    const train = [0, 1, 2].map(t => makeData(t, TRAIN_PER_CLASS, dataRng));
+    const test = [0, 1, 2].map(t => makeData(t, TEST_PER_CLASS, dataRng));
+    const initRng = mulberry32(seed * 101 + 2);
+    const base = newNet(initRng);
+    const trainRng = mulberry32(seed * 101 + 3);
+
+    const A = { net: cloneNet(base) };
+    const B = { net: cloneNet(base), buffer: [], bufferVisible: true };
+    const C = { net: cloneNet(base), experts: [], training: null, buffer: [], bufferVisible: true };
+
+    let stepIndex = 0;       // 0..6 ; even = wake, odd = sleep
+    let seen = 0;            // number of tasks seen so far
+    let lastLoss = null;
+
+    function learner(panel) { return panel === 'A' ? A : panel === 'B' ? B : C; }
+
+    function probs(panel, x0, x1) {
+      const L = learner(panel);
+      let experts = [];
+      if (panel === 'C') { experts = L.experts.slice(); if (L.training) experts.push(L.training); }
+      const f = forward(L.net, experts, x0, x1);
+      const p = softmax(f.logits);
+      if (panel === 'A') return p;
+      return L.bufferVisible ? promptMix(L.buffer, x0, x1, p) : p;
+    }
+
+    function accuracy(panel) {
+      const out = [];
+      for (let t = 0; t < 3; t++) {
+        if (t >= seen) { out.push(null); continue; }
+        const d = test[t]; let ok = 0;
+        for (let i = 0; i < d.X.length; i++) {
+          if (argmax(probs(panel, d.X[i][0], d.X[i][1])) === d.Y[i]) ok++;
+        }
+        out.push(ok / d.X.length);
+      }
+      return out;
+    }
+
+    function regionMap(panel, n) {
+      const map = new Int8Array(n * n);
+      for (let gy = 0; gy < n; gy++) {
+        for (let gx = 0; gx < n; gx++) {
+          const x0 = -1.15 + 2.3 * (gx + 0.5) / n;
+          const x1 = 1.15 - 2.3 * (gy + 0.5) / n;
+          map[gy * n + gx] = argmax(probs(panel, x0, x1));
+        }
+      }
+      return map;
+    }
+
+    // ----- full-network training chunk (panel A) -----
+    function trainNetChunk(net, adam, data, steps, lr) {
+      const n = data.X.length;
+      const grads = [net.W1, net.b1, net.W2, net.b2, net.W3, net.b3].map(p => new Float64Array(p.length));
+      const [gW1, gb1, gW2, gb2, gW3, gb3] = grads;
+      const params = [net.W1, net.b1, net.W2, net.b2, net.W3, net.b3];
+      let loss = 0;
+      for (let s = 0; s < steps; s++) {
+        for (const g of grads) g.fill(0);
+        loss = 0;
+        for (let i = 0; i < n; i++) {
+          const x0 = data.X[i][0], x1 = data.X[i][1];
+          const f = forward(net, [], x0, x1);
+          const p = softmax(f.logits);
+          loss -= Math.log(p[data.Y[i]] + 1e-12);
+          const dl = Float64Array.from(p); dl[data.Y[i]] -= 1;
+          const dh2 = new Float64Array(H);
+          for (let c = 0; c < NC; c++) {
+            gb3[c] += dl[c];
+            const row = c * H;
+            for (let j = 0; j < H; j++) { gW3[row + j] += dl[c] * f.h2[j]; dh2[j] += net.W3[row + j] * dl[c]; }
+          }
+          const dh1 = new Float64Array(H);
+          for (let j = 0; j < H; j++) {
+            if (f.z2[j] <= 0) continue;
+            const d = dh2[j]; gb2[j] += d; const row = j * H;
+            for (let k = 0; k < H; k++) { gW2[row + k] += d * f.h1[k]; dh1[k] += net.W2[row + k] * d; }
+          }
+          for (let j = 0; j < H; j++) {
+            if (f.z1[j] <= 0) continue;
+            const d = dh1[j]; gb1[j] += d; gW1[2 * j] += d * x0; gW1[2 * j + 1] += d * x1;
+          }
+        }
+        for (const g of grads) for (let i = 0; i < g.length; i++) g[i] /= n;
+        adam(grads, lr);
+        loss /= n;
+      }
+      return loss;
+    }
+
+    // ----- one wake or sleep step, as a generator so the UI can animate -----
+    function* advance() {
+      if (stepIndex >= 6) return;
+      const t = Math.floor(stepIndex / 2);
+      const kind = stepIndex % 2 === 0 ? 'wake' : 'sleep';
+
+      if (kind === 'wake') {
+        seen = t + 1;
+        const buf = train[t].X.map((x, i) => ({ x: x.slice(), y: train[t].Y[i] }));
+        B.buffer = buf.map(o => ({ x: o.x.slice(), y: o.y })); B.bufferVisible = true;
+        C.buffer = buf.map(o => ({ x: o.x.slice(), y: o.y })); C.bufferVisible = true;
+        const adam = makeAdam([A.net.W1, A.net.b1, A.net.W2, A.net.b2, A.net.W3, A.net.b3]);
+        for (let done = 0; done < FT_STEPS; done += FT_CHUNK) {
+          lastLoss = trainNetChunk(A.net, adam, train[t], FT_CHUNK, FT_LR);
+          yield { kind, task: t, frac: (done + FT_CHUNK) / FT_STEPS, what: 'fine-tuning panel A' };
+        }
+      } else {
+        // ---- SLEEP (panel C only) ----
+        // Teacher = parametric model + prompt buffer. Student = parametric model
+        // + one NEW low-rank expert. Only the new expert is trained.
+        const L = C;
+        const probeRng = mulberry32(seed * 101 + 50 + t);
+        const P = [];
+        for (let i = 0; i < N_PROBES; i++) P.push([-1.15 + 2.3 * probeRng(), -1.15 + 2.3 * probeRng()]);
+        const H2 = [], baseLogits = [], teacher = [];
+        for (const x of P) {
+          const f = forward(L.net, L.experts, x[0], x[1]);
+          H2.push(f.h2); baseLogits.push(f.logits);
+          teacher.push(promptMix(L.buffer, x[0], x[1], softmax(f.logits)));
+        }
+        const e = newExpert(rank, trainRng);
+        L.training = e; L.bufferVisible = false;   // the prompt is gone for the student
+        const adam = makeAdam([e.A, e.a0, e.B]);
+        const gA = new Float64Array(e.A.length), ga0 = new Float64Array(e.a0.length), gB = new Float64Array(e.B.length);
+        const r = e.r;
+        for (let done = 0; done < SLEEP_STEPS; done += SLEEP_CHUNK) {
+          for (let s = 0; s < SLEEP_CHUNK; s++) {
+            gA.fill(0); ga0.fill(0); gB.fill(0);
+            let loss = 0;
+            for (let b = 0; b < SLEEP_BATCH; b++) {
+              const i = Math.floor(trainRng() * N_PROBES);
+              const h2 = H2[i];
+              const u = new Float64Array(r), lg = Float64Array.from(baseLogits[i]);
+              for (let q = 0; q < r; q++) {
+                let z = e.a0[q]; const row = q * H;
+                for (let j = 0; j < H; j++) z += e.A[row + j] * h2[j];
+                u[q] = z > 0 ? z : 0;
+                if (z > 0) for (let c = 0; c < NC; c++) lg[c] += e.B[c * r + q] * z;
+              }
+              const p = softmax(lg), T = teacher[i];
+              const dl = new Float64Array(NC);
+              for (let c = 0; c < NC; c++) { dl[c] = p[c] - T[c]; loss += T[c] * (Math.log(T[c] + 1e-12) - Math.log(p[c] + 1e-12)); }
+              for (let q = 0; q < r; q++) {
+                let du = 0;
+                for (let c = 0; c < NC; c++) { gB[c * r + q] += dl[c] * u[q]; du += e.B[c * r + q] * dl[c]; }
+                if (u[q] > 0) { ga0[q] += du; const row = q * H; for (let j = 0; j < H; j++) gA[row + j] += du * h2[j]; }
+              }
+            }
+            const inv = 1 / SLEEP_BATCH;
+            for (let i = 0; i < gA.length; i++) gA[i] *= inv;
+            for (let i = 0; i < ga0.length; i++) ga0[i] *= inv;
+            for (let i = 0; i < gB.length; i++) gB[i] *= inv;
+            adam([gA, ga0, gB], SLEEP_LR);
+            lastLoss = loss * inv;
+          }
+          yield { kind, task: t, frac: (done + SLEEP_CHUNK) / SLEEP_STEPS, what: 'distilling into a new expert', loss: lastLoss };
+        }
+        L.experts.push(e); L.training = null;
+        L.buffer = []; L.bufferVisible = true;   // prompt flushed; knowledge now lives in weights
+      }
+      stepIndex++;
+    }
+
+    function runStep() { const g = advance(); while (!g.next().done) { /* run to completion */ } }
+
+    return {
+      advance, runStep, probs, accuracy, regionMap,
+      get stepIndex() { return stepIndex; },
+      get seen() { return seen; },
+      get rank() { return rank; },
+      done() { return stepIndex >= 6; },
+      nextLabel() {
+        if (stepIndex >= 6) return null;
+        const t = Math.floor(stepIndex / 2) + 1;
+        return stepIndex % 2 === 0 ? { kind: 'wake', task: t } : { kind: 'sleep', task: t };
+      },
+      bufferPoints(panel) { const L = learner(panel); return panel === 'A' ? [] : (L.bufferVisible ? L.buffer : []); },
+      trainPoints() { return train; },
+      memory() {
+        return {
+          rank,
+          backbone: 2 * H + H + H * H + H + NC * H + NC,
+          perExpert: expertParamCount(rank),
+          experts: C.experts.length + (C.training ? 1 : 0),
+          promptNumbers: Math.max(B.buffer.length, C.buffer.length) * 2,
+          promptExamples: Math.max(B.buffer.length, C.buffer.length),
+        };
+      },
+    };
+  }
+
+  return { createWorld, NC, CENTERS, H };
+})();
+if (typeof module !== 'undefined') module.exports = SleepEngine;
+
+</script>
+<script>
+(function () {
+  'use strict';
+  var COLORS = ['#0072B2', '#E69F00', '#009E73', '#CC79A7', '#56B4E9', '#D55E00'];
+  var REGION_N = 36, EXTENT = 1.15;
+  var qs = new URLSearchParams(location.search);
+  var seed = parseInt(qs.get('seed') || '6', 10);
+  var rank = parseInt(qs.get('rank') || '4', 10);
+  var PANELS = [
+    { id: 'A', title: 'A. Fine-tune all weights', desc: 'Trains every weight on the newest task only. No prompt, no sleep.' },
+    { id: 'B', title: 'B. Prompt only (in-context)', desc: 'Weights never change. The prompt holds the current task; the next task replaces it.' },
+    { id: 'C', title: 'C. Sleep', desc: 'Like B, but before the prompt is replaced, a new low-rank expert is trained to absorb it.' }
+  ];
+  var world, busy = false, canvases = {}, bars = {}, mems = {}, tmp = null;
+  var STEP_NAMES = ['Wake 1', 'Sleep 1', 'Wake 2', 'Sleep 2', 'Wake 3', 'Sleep 3'];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var grid = $('grid');
+  PANELS.forEach(function (p) {
+    var d = document.createElement('section'); d.className = 'panel';
+    d.innerHTML = '<h2>' + p.title + '</h2><p class="desc">' + p.desc + '</p>' +
+      '<canvas id="cv' + p.id + '" aria-label="Decision regions for panel ' + p.id + '"></canvas>' +
+      '<div class="acc" id="acc' + p.id + '"></div><div class="mem" id="mem' + p.id + '"></div>';
+    grid.appendChild(d);
+    canvases[p.id] = d.querySelector('canvas');
+    mems[p.id] = d.querySelector('.mem');
+    var acc = d.querySelector('.acc'); bars[p.id] = [];
+    for (var t = 0; t < 3; t++) {
+      var r = document.createElement('div'); r.className = 'row';
+      r.innerHTML = '<span>T' + (t + 1) + '</span><span class="bar"><i></i></span><span class="num">&ndash;</span>';
+      acc.appendChild(r); bars[p.id].push({ fill: r.querySelector('i'), num: r.querySelector('.num') });
+    }
+  });
+
+  var stepsEl = $('steps');
+  STEP_NAMES.forEach(function (n) { var li = document.createElement('li'); li.textContent = n; stepsEl.appendChild(li); });
+
+  function sx(x, w) { return (x + EXTENT) / (2 * EXTENT) * w; }
+  function sy(y, h) { return (EXTENT - y) / (2 * EXTENT) * h; }
+
+  function drawPanel(id) {
+    var cv = canvases[id];
+    var dpr = window.devicePixelRatio || 1;
+    var w = cv.clientWidth || 300;
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(w * dpr); }
+    var ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, w);
+    var seen = world.seen;
+    if (seen > 0 || world.stepIndex > 0) {
+      var map = world.regionMap(id, REGION_N);
+      if (!tmp) { tmp = document.createElement('canvas'); tmp.width = REGION_N; tmp.height = REGION_N; }
+      var tctx = tmp.getContext('2d'), img = tctx.createImageData(REGION_N, REGION_N);
+      for (var q = 0; q < map.length; q++) {
+        var hex = COLORS[map[q]];
+        img.data[q * 4] = parseInt(hex.substr(1, 2), 16);
+        img.data[q * 4 + 1] = parseInt(hex.substr(3, 2), 16);
+        img.data[q * 4 + 2] = parseInt(hex.substr(5, 2), 16);
+        img.data[q * 4 + 3] = 77;
+      }
+      tctx.putImageData(img, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(tmp, 0, 0, w, w);
+    }
+    // column labels
+    ctx.fillStyle = '#7a8394'; ctx.font = '11px system-ui,sans-serif'; ctx.textAlign = 'center';
+    [-0.65, 0, 0.65].forEach(function (x, i) { ctx.fillText('Task ' + (i + 1), sx(x, w), 13); });
+    // training points of tasks seen so far
+    var tp = world.trainPoints();
+    for (var t = 0; t < seen; t++) {
+      for (var i = 0; i < tp[t].X.length; i++) {
+        var px = sx(tp[t].X[i][0], w), py = sy(tp[t].X[i][1], w);
+        ctx.beginPath(); ctx.arc(px, py, 2.6, 0, 6.2832); ctx.fillStyle = COLORS[tp[t].Y[i]]; ctx.fill();
+        ctx.lineWidth = 0.8; ctx.strokeStyle = '#fff'; ctx.stroke();
+      }
+    }
+    // examples currently in the prompt get a black ring
+    var bp = world.bufferPoints(id);
+    ctx.lineWidth = 1.6; ctx.strokeStyle = '#000';
+    for (var j = 0; j < bp.length; j++) {
+      ctx.beginPath(); ctx.arc(sx(bp[j].x[0], w), sy(bp[j].x[1], w), 4.6, 0, 6.2832); ctx.stroke();
+    }
+  }
+
+  function drawBars() {
+    PANELS.forEach(function (p) {
+      var acc = world.accuracy(p.id);
+      for (var t = 0; t < 3; t++) {
+        var b = bars[p.id][t];
+        if (acc[t] == null) { b.fill.style.width = '0'; b.num.textContent = '–'; }
+        else { b.fill.style.width = (acc[t] * 100).toFixed(0) + '%'; b.num.textContent = (acc[t] * 100).toFixed(0) + '%'; }
+      }
+    });
+  }
+
+  function fmt(n) { return n.toLocaleString('en-US'); }
+  function drawMem() {
+    var m = world.memory();
+    mems.A.textContent = 'All ' + fmt(m.backbone) + ' weights are trainable and get overwritten.';
+    mems.B.textContent = 'Prompt: ' + m.promptExamples + ' examples (' + m.promptNumbers + ' numbers). Weights: ' + fmt(m.backbone) + ', frozen.';
+    mems.C.textContent = 'Prompt: ' + m.promptExamples + ' examples. Experts: ' + m.experts + ' × ' + m.perExpert + ' params (rank ' + m.rank + '), frozen backbone.';
+  }
+
+  function updateSteps() {
+    var idx = world.stepIndex;
+    Array.prototype.forEach.call(stepsEl.children, function (li, i) {
+      li.className = i < idx ? 'done' : (i === idx ? 'now' : '');
+    });
+  }
+
+  function updateUI(msg) {
+    var nl = world.nextLabel(), btn = $('next');
+    if (!nl) { btn.textContent = 'Finished: press Reset to run again'; btn.disabled = true; }
+    else {
+      btn.disabled = busy;
+      btn.innerHTML = nl.kind === 'wake' ? 'Wake: Task ' + nl.task + ' arrives &#9654;' : 'Sleep (after Task ' + nl.task + ') &#9654;';
+    }
+    updateSteps();
+    $('status').textContent = msg || statusFor(world.stepIndex);
+  }
+
+  function statusFor(idx) {
+    if (idx === 0) return 'Press the button to start. Task 1 will arrive.';
+    var t = Math.floor((idx - 1) / 2) + 1;
+    if (idx % 2 === 1) return 'Wake, Task ' + t + ': A fine-tuned on it. B and C put its examples in the prompt (black rings). Accuracy bars are on held-out points.';
+    if (idx < 6) return 'Sleep ' + t + ': C trained a new expert so its weights reproduce the prompt-aided model, using random probe points only, then cleared the prompt. A and B have no sleep phase.';
+    return 'Done. Compare the bars: which panel still answers Task 1 and Task 2? Try rank 1.';
+  }
+
+  function drawAll() { PANELS.forEach(function (p) { drawPanel(p.id); }); drawBars(); drawMem(); }
+
+  function init() {
+    world = SleepEngine.createWorld({ seed: seed, rank: rank });
+    $('rank').value = rank; $('rankv').textContent = rank;
+    busy = false; drawAll(); updateUI();
+  }
+
+  function next() {
+    if (busy || world.done()) return;
+    busy = true; $('next').disabled = true;
+    var nl = world.nextLabel();
+    $('status').textContent = nl.kind === 'wake' ? 'Wake: Task ' + nl.task + ' arrives. Panel A is fine-tuning...' : 'Sleep: panel C is distilling the prompt into a new expert...';
+    var gen = world.advance();
+    function tick() {
+      var r = gen.next();
+      drawAll();
+      if (!r.done) requestAnimationFrame(tick);
+      else { busy = false; drawAll(); updateUI(); }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  $('next').addEventListener('click', next);
+  $('reset').addEventListener('click', init);
+  $('rank').addEventListener('input', function (e) { rank = parseInt(e.target.value, 10); init(); });
+  window.addEventListener('resize', function () { if (!busy) drawAll(); });
+  init();
+})();
+</script>
+</body>
+</html>
