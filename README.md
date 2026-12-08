@@ -3,7 +3,7 @@
 A standalone guide to **"Language Models Need Sleep: Learning to Self-Modify and Consolidate Memories"** (Behrouz, Hashemi, Javanmard, Mirrokni; arXiv:2606.03979v2, July 2026).
 Made for the DS 5690 AI SOTA paper presentations (Group 9: Qinxia Wang, Josh Giobbi).
 
-**Start here:** [open the interactive demo](demo/index.html) (GitHub Pages: `https://<your-username>.github.io/lm-sleep-paper/`), then read on.
+**Start here:** [open the interactive demo](demo/index.html) (GitHub Pages: `https://jgiobbi.github.io/lm-sleep-paper/`), then read on.
 No install is needed. The demo is one HTML file that also works offline.
 
 Read in order: [1 Problem](#1-the-problem) → [2 Idea](#2-the-idea-in-one-picture) → [3 How it works](#3-how-it-works) → [4 Demo](#4-interactive-demo) → [5 Results](#5-results) → [6 Critique](#6-critique-and-open-questions) → [7 Uses](#7-where-it-could-be-useful) → [8 Questions](#8-questions-to-think-about) → [9 Repo map](#9-repository-contents) → [10 References](#10-references)
@@ -205,6 +205,10 @@ Retrieval (RAG) remains the better choice when knowledge changes constantly, mus
 1. **Weights vs notebook.** Our demo's prompt buffer is really a lookup table, like retrieval. What does writing knowledge into the weights buy you that a notebook cannot, and what does it cost?
 2. **Predict a failure.** After many sleep cycles, each slow block has accumulated many experts. Where do you expect things to break: capacity, routing, stale knowledge, or something else? What would you change?
 3. **Weigh a design choice.** The random expert injects unrelated knowledge while dreaming. When would that help, and when could it hurt?
+
+## AI assistance
+
+This guide, the demo code and the pseudocode were drafted with Claude (Anthropic), working from the paper and the group's slides. Claude checked the results tables against the paper's text and tested the demo in a headless Chrome browser. The numbers in section 4 ("Typical numbers") come from those runs of the demo.
 
 ## 9. Repository contents
 
