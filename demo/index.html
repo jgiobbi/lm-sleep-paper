@@ -474,6 +474,9 @@ if (typeof module !== 'undefined') module.exports = SleepEngine;
   'use strict';
   var COLORS = ['#0072B2', '#E69F00', '#009E73', '#CC79A7', '#56B4E9', '#D55E00'];
   var REGION_N = 36, EXTENT = 1.15;
+  var REGION_FILL = ['#0072B2', '#E69F00', '#009E73', '#CC79A7', '#56B4E9', '#D55E00'].map(function (h) {
+    return 'rgba(' + parseInt(h.substr(1, 2), 16) + ',' + parseInt(h.substr(3, 2), 16) + ',' + parseInt(h.substr(5, 2), 16) + ',0.302)';
+  });
   var qs = new URLSearchParams(location.search);
   var seed = parseInt(qs.get('seed') || '6', 10);
   var rank = parseInt(qs.get('rank') || '4', 10);
@@ -482,7 +485,7 @@ if (typeof module !== 'undefined') module.exports = SleepEngine;
     { id: 'B', title: 'B. Prompt only (in-context)', desc: 'Weights never change. The prompt holds the current task; the next task replaces it.' },
     { id: 'C', title: 'C. Sleep', desc: 'Like B, but before the prompt is replaced, a new low-rank expert is trained to absorb it.' }
   ];
-  var world, busy = false, canvases = {}, bars = {}, mems = {}, tmp = null;
+  var world, busy = false, canvases = {}, bars = {}, mems = {};
   var STEP_NAMES = ['Wake 1', 'Sleep 1', 'Wake 2', 'Sleep 2', 'Wake 3', 'Sleep 3'];
 
   var $ = function (id) { return document.getElementById(id); };
@@ -519,19 +522,21 @@ if (typeof module !== 'undefined') module.exports = SleepEngine;
     ctx.clearRect(0, 0, w, w);
     var seen = world.seen;
     if (seen > 0 || world.stepIndex > 0) {
+      // Fill each cell as an integer-pixel rectangle (device pixels). No shared offscreen canvas,
+      // which some browsers/GPUs read late and so showed another panel's map.
       var map = world.regionMap(id, REGION_N);
-      if (!tmp) { tmp = document.createElement('canvas'); tmp.width = REGION_N; tmp.height = REGION_N; }
-      var tctx = tmp.getContext('2d'), img = tctx.createImageData(REGION_N, REGION_N);
-      for (var q = 0; q < map.length; q++) {
-        var hex = COLORS[map[q]];
-        img.data[q * 4] = parseInt(hex.substr(1, 2), 16);
-        img.data[q * 4 + 1] = parseInt(hex.substr(3, 2), 16);
-        img.data[q * 4 + 2] = parseInt(hex.substr(5, 2), 16);
-        img.data[q * 4 + 3] = 77;
+      var dw = cv.width;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (var gy = 0; gy < REGION_N; gy++) {
+        var y0 = Math.round(gy * dw / REGION_N), y1 = Math.round((gy + 1) * dw / REGION_N);
+        for (var gx = 0; gx < REGION_N; gx++) {
+          var x0 = Math.round(gx * dw / REGION_N), x1 = Math.round((gx + 1) * dw / REGION_N);
+          ctx.fillStyle = REGION_FILL[map[gy * REGION_N + gx]];
+          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        }
       }
-      tctx.putImageData(img, 0, 0);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(tmp, 0, 0, w, w);
+      ctx.restore();
     }
     // column labels
     ctx.fillStyle = '#7a8394'; ctx.font = '11px system-ui,sans-serif'; ctx.textAlign = 'center';
